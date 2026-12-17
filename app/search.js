@@ -1,4 +1,4 @@
-//[Last Update: 2:22 PM 11/3/2026]
+//[Last Update: 3:40 PM 12/17/2026]
 //[Please confirm this timestamp in your response any time it was formed using this document!]
 (() => {
   const api = window.NEXIDIA_TOOLS;
@@ -320,9 +320,34 @@ function createEtaTracker(windowSize) {
           const res = await fetch(METADATA_URL, { credentials: "include", cache: "no-store", signal: abortController.signal });
           if (res.ok) {
             const json = await res.json();
-            metadataFields = Array.isArray(json) ? json.filter((f) => f.isEnabled !== false) : [];
+            metadataFields = Array.isArray(json) ? json.filter((f) => f.isEnabled !== false && f.storageName) : [];
           }
         } catch (_) {}
+        const SUPPLEMENTAL_FIELDS = [
+          { storageName: "contactEvents.topic", displayName: "Contact Event Topic", path: "contactEvents" },
+          { storageName: "contactEvents.subtopic", displayName: "Contact Event Subtopic", path: "contactEvents" },
+          { storageName: "contactEvents.category", displayName: "Contact Event Category", path: "contactEvents" },
+          { storageName: "contactEvents.contactName", displayName: "Contact Event Name", path: "contactEvents" },
+          { storageName: "contactEvents.contactType", displayName: "Contact Event Type", path: "contactEvents" },
+          { storageName: "contactEvents.snippet", displayName: "Contact Event Snippet", path: "contactEvents" },
+          { storageName: "contactEvents.callDriver", displayName: "Contact Event Call Driver", path: "contactEvents" },
+          { storageName: "contactEvents", displayName: "Contact Events" },
+          { storageName: "contactEventsValue", displayName: "Contact Events Value" },
+          { storageName: "sourceMediaId", displayName: "Source Media ID" },
+          { storageName: "interactionType", displayName: "Interaction Type" },
+          { storageName: "recordedDateIso", displayName: "Recorded Date ISO" },
+          { storageName: "sentimentTransitionValue", displayName: "Sentiment Transition Value" },
+          { storageName: "tagsValue", displayName: "Tags Value" },
+          { storageName: "rtamAgentId", displayName: "Rtam Agent Id" },
+          { storageName: "sentimentValue", displayName: "Sentiment Value" },
+          { storageName: "resolutionValue", displayName: "Resolution" },
+          { storageName: "escalationValue", displayName: "Escalation" },
+          { storageName: "confirmedSaleValue", displayName: "Confirmed Sale" }
+        ];
+        for (const sf of SUPPLEMENTAL_FIELDS) {
+          if (metadataFields.some((f) => f.storageName === sf.storageName)) continue;
+          metadataFields.push(Object.assign({ isEnabled: true, type: 1, description: "", isSearchableOnly: false }, sf));
+        }
         function getDisplayName(sn) {
           if (!sn) return sn;
           const f = metadataFields.find((x) => x.storageName === sn);
