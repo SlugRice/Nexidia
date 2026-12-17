@@ -1,6 +1,5 @@
-//[Last Update: 11:01 AM 11/16/2026]
+//[Last Update: 3:15 PM 12/17/2026]
 //[Please confirm this timestamp in your response any time it was formed using this document!]
-
 (() => {
   const api = window.NEXIDIA_TOOLS;
   if (!api) return;
@@ -60,26 +59,6 @@
           if (xls) return xls.normalizeCellText(raw);
           return (raw === null || raw === undefined) ? "" : String(raw).trim();
         }
-        function isNewTransactionFormat(transId) {
-          return /^[0-9a-f]+(?:-[0-9a-f]+)+$/i.test(String(transId || "").trim());
-        }
-        function normalizeMediaFileDuration(item) {
-          const r = item && (item.row || item);
-          if (!r || typeof r !== "object" || r.__durationNormalized) return;
-          const transId = normalizeCellText(getFieldValue(r, "UDFVarchar110"));
-          if (isNewTransactionFormat(transId)) {
-            const key = Object.keys(r).find((k) => k.toLowerCase() === "mediafileduration");
-            const duration = key ? Number(r[key]) : NaN;
-            if (key && Number.isFinite(duration) && duration >= 0) r[key] = Math.round((duration / 256) * 1000);
-          }
-          try { Object.defineProperty(r, "__durationNormalized", { value: true, configurable: true, enumerable: false }); } catch (_) {}
-        }
-        for (const item of data.rows) normalizeMediaFileDuration(item);
-        if (gridSession && Array.isArray(gridSession.sheets)) {
-          for (const sh of gridSession.sheets) {
-            if (sh && Array.isArray(sh.rows)) for (const item of sh.rows) normalizeMediaFileDuration(item);
-          }
-        }
         function formatDisplay(fieldKey, raw) {
           if (!raw || raw === "0") return raw || "";
           if (xls && xls.formatDisplayValue) return xls.formatDisplayValue(fieldKey, raw);
@@ -118,12 +97,113 @@
           const datePart = dt ? new Date(dt).toLocaleDateString() : "";
           return [agent, tid, datePart].filter(Boolean).join(" \u00B7 ") || "Call";
         }
+        const CONTACT_EVENT_SOURCES = ["contactEvents", "contactEventsValue"];
+        const CONTACT_EVENT_COLUMNS = [
+          { field: "contactEventTopics", header: "Contact Event Topics" },
+          { field: "contactEventSubtopics", header: "Contact Event Subtopics" },
+          { field: "contactEventSummaries", header: "Contact Event Summaries" }
+        ];
+        const CONTACT_EVENT_DETAIL = { field: "contactEventDetail", header: "Contact Event Detail" };
+        const FLATTEN_SKIP_KEYS = new Set(["row", "phrases", "__phraseOffsets__", "fields", "values", "data", "_state"]);
+        const flattenedRows = new WeakSet();
+        function formatOffsetMs(ms) {
+          const n = Number(ms);
+          if (!isFinite(n) || n < 0) return "";
+          const total = Math.floor(n / 1000);
+          return Math.floor(total / 60) + ":" + String(total % 60).padStart(2, "0");
+        }
+        function uniqueInOrder(list) {
+          const seen = new Set();
+          const out = [];
+          for (const v of list) {
+            const t = String(v || "").trim();
+            if (!t || seen.has(t.toLowerCase())) continue;
+            seen.add(t.toLowerCase());
+            out.push(t);
+          }
+          return out;
+        }
+        function isSummaryEvent(e) { return String(e.contactType || "").toLowerCase() === "summary"; }
+        function flattenContactEvents(events) {
+          const sorted = events.filter((e) => e && typeof e === "object").slice()
+            .sort((a, b) => (Number(a.startOffsetInMs) || 0) - (Number(b.startOffsetInMs) || 0));
+          const tasks = sorted.filter((e) => !isSummaryEvent(e));
+          const summaries = sorted.filter((e) => isSummaryEvent(e));
+          const detail = sorted.map((e) => {
+            const topic = String(e.topic || e.contactName || "").trim();
+            const sub = String(e.subtopic || "").trim();
+            const label = isSummaryEvent(e) ? "[Summary] " + topic : topic + (sub && sub !== topic ? " > " + sub : "");
+            const t = formatOffsetMs(e.startOffsetInMs);
+            return ((t ? t + " " : "") + label).trim();
+          }).filter(Boolean);
+          return {
+            contactEventTopics: uniqueInOrder(tasks.map((e) => e.topic || e.contactName)).join(" | "),
+            contactEventSubtopics: uniqueInOrder(tasks.map((e) => e.subtopic)).join(" | "),
+            contactEventSummaries: uniqueInOrder(summaries.map((e) => e.topic || e.contactName)).join(" | "),
+            contactEventDetail: detail.join(" | ")
+          };
+        }
+        function flattenObjectValue(v) {
+          if (Array.isArray(v)) return v.map((x) => (x !== null && typeof x === "object") ? JSON.stringify(x) : String(x)).join(" | ");
+          try { return JSON.stringify(v); } catch (_) { return ""; }
+        }
+        function flattenRowObjects(item) {
+          const r = item && (item.row || item);
+          if (!r || typeof r !== "object") return false;
+          if (flattenedRows.has(r)) return !!r.contactEventDetail;
+          flattenedRows.add(r);
+          let events = null;
+          for (const src of CONTACT_EVENT_SOURCES) {
+            if (Array.isArray(r[src]) && r[src].length) { events = r[src]; break; }
+          }
+          if (events) Object.assign(r, flattenContactEvents(events));
+          for (const k of Object.keys(r)) {
+            if (FLATTEN_SKIP_KEYS.has(k)) continue;
+            const v = r[k];
+            if (v === null || typeof v !== "object") continue;
+            r[k] = CONTACT_EVENT_SOURCES.includes(k) ? (r.contactEventDetail || "") : flattenObjectValue(v);
+          }
+          return !!r.contactEventDetail;
+        }
+        function flattenRowList(rows) {
+          let found = false;
+          for (const item of (rows || [])) { if (flattenRowObjects(item)) found = true; }
+          return found;
+        }
+        function expandContactEventColumns(fields, headers, hasEvents) {
+          const outF = fields.slice();
+          const outH = headers.slice();
+          if (!hasEvents) return { fields: outF, headers: outH };
+          const extra = CONTACT_EVENT_COLUMNS.filter((c) => !outF.includes(c.field));
+          let anchor = -1;
+          for (const src of CONTACT_EVENT_SOURCES) { const i = outF.indexOf(src); if (i !== -1 && (anchor === -1 || i < anchor)) anchor = i; }
+          if (anchor === -1) {
+            if (!outF.includes(CONTACT_EVENT_DETAIL.field)) extra.push(CONTACT_EVENT_DETAIL);
+            for (const c of extra) { outF.push(c.field); outH.push(c.header); }
+          } else {
+            outF.splice(anchor + 1, 0, ...extra.map((c) => c.field));
+            outH.splice(anchor + 1, 0, ...extra.map((c) => c.header));
+          }
+          return { fields: outF, headers: outH };
+        }
+        if (gridSession && Array.isArray(gridSession.sheets)) {
+          for (const sh of gridSession.sheets) {
+            if (!sh || !Array.isArray(sh.rows)) continue;
+            const has = flattenRowList(sh.rows);
+            const ex = expandContactEventColumns(sh.fields || [], sh.headers || [], has);
+            sh.fields = ex.fields; sh.headers = ex.headers;
+          }
+        }
+        const searchHasContactEvents = gridSession ? false : flattenRowList(data.rows);
         const measureCtx = document.createElement("canvas").getContext("2d");
         measureCtx.font = "11px 'Segoe UI',Arial,sans-serif";
         function measureText(text) { return measureCtx.measureText(text || "").width + 24; }
         const sessionSheet = gridSession && gridSession.sheets && gridSession.sheets.length ? gridSession.sheets[0] : null;
-        const allFields = sessionSheet ? sessionSheet.fields.slice() : colPrefs.fields.filter((f) => !hiddenFields.has(f));
-        const allHeaders = sessionSheet ? sessionSheet.headers.slice() : colPrefs.headers.filter((_, i) => !hiddenFields.has(colPrefs.fields[i]));
+        const prefFields = colPrefs.fields.filter((f) => !hiddenFields.has(f));
+        const prefHeaders = colPrefs.headers.filter((_, i) => !hiddenFields.has(colPrefs.fields[i]));
+        const expandedPrefs = expandContactEventColumns(prefFields, prefHeaders, searchHasContactEvents);
+        const allFields = sessionSheet ? sessionSheet.fields.slice() : expandedPrefs.fields;
+        const allHeaders = sessionSheet ? sessionSheet.headers.slice() : expandedPrefs.headers;
         const phraseFields = [];
         const phraseHeaders = [];
         if (!gridSession && data.includePhraseCol) {
@@ -321,7 +401,6 @@
           }
           if (!/\.xls$/i.test(outName)) outName += ".xls";
           xls.downloadExcelFile(outName, html);
-
         }
         function exportToExcel() {
           if (gridSession) { doMultiSheetExport(); return; }
@@ -351,9 +430,31 @@
             const json = await res.json();
             const results = Array.isArray(json.results) ? json.results : [];
             const valueMap = new Map();
-            for (const r of results) { const smid = String(r.sourceMediaId || "").trim(); if (smid) valueMap.set(smid, getFieldValue(r, storageName)); }
-            for (const item of state.rows) { const smid = String(getSourceMediaId(item) || "").trim(); const r = item.row || item; r[storageName] = valueMap.get(smid) || ""; }
+            const derivedMap = new Map();
+            let adHocHasEvents = false;
+            for (const r of results) {
+              const smid = String(r.sourceMediaId || "").trim();
+              if (!smid) continue;
+              if (flattenRowObjects(r)) {
+                adHocHasEvents = true;
+                const d = {};
+                for (const c of CONTACT_EVENT_COLUMNS.concat([CONTACT_EVENT_DETAIL])) d[c.field] = r[c.field] || "";
+                derivedMap.set(smid, d);
+              }
+              valueMap.set(smid, getFieldValue(r, storageName));
+            }
+            for (const item of state.rows) {
+              const smid = String(getSourceMediaId(item) || "").trim();
+              const r = item.row || item;
+              r[storageName] = valueMap.get(smid) || "";
+              if (adHocHasEvents) Object.assign(r, derivedMap.get(smid) || {});
+            }
             state.fields.push(storageName); state.headers.push(displayName); state.visible.add(storageName);
+            if (adHocHasEvents) {
+              const ex = expandContactEventColumns(state.fields, state.headers, true);
+              for (const f of ex.fields) { if (!state.fields.includes(f)) state.visible.add(f); }
+              state.fields = ex.fields; state.headers = ex.headers;
+            }
             rebuildColumnPanel(); renderSortBadges(); recomputeAndRender();
           } catch (err) { console.error(err); alert("Column fetch failed: " + (err.message || err)); }
           finally { state.adHocPending = false; adHocBtn.disabled = false; adHocBtn.textContent = "+ Add Column"; }
