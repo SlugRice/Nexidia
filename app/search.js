@@ -97,48 +97,48 @@
     const rand = Math.random().toString(36).slice(2, 8);
     return `srchjob_${stamp}_${rand}`;
   }
-function createEtaTracker(windowSize) {
-  const cap = windowSize || 100;
-  const samples = [];
-  let total = 0;
-  function fmtClock(ms) {
-    const d = new Date(ms);
-    let h = d.getHours();
-    const ampm = h >= 12 ? "PM" : "AM";
-    h = h % 12 || 12;
-    const p = (n) => String(n).padStart(2, "0");
-    return h + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds()) + " " + ampm;
-  }
-  function fmtDuration(ms) {
-    if (!isFinite(ms) || ms < 0) return "";
-    let s = Math.round(ms / 1000);
-    const h = Math.floor(s / 3600); s -= h * 3600;
-    const m = Math.floor(s / 60); s -= m * 60;
-    if (h > 0) return h + "h " + m + "m";
-    if (m > 0) return m + "m " + s + "s";
-    return s + "s";
-  }
-  return {
-    setTotal(n) { total = n || 0; },
-    mark(completed) {
-      samples.push({ completed: completed, at: Date.now() });
-      if (samples.length > cap) samples.shift();
-    },
-    stamp() { return fmtClock(Date.now()); },
-    remainingText(completed) {
-      if (samples.length < 5 || !total) return "";
-      const first = samples[0];
-      const last = samples[samples.length - 1];
-      const items = last.completed - first.completed;
-      const span = last.at - first.at;
-      if (items <= 0 || span <= 0) return "";
-      const left = total - completed;
-      if (left <= 0) return "";
-      const ms = left * (span / items);
-      return fmtDuration(ms) + " left (done ~" + fmtClock(Date.now() + ms) + ")";
+  function createEtaTracker(windowSize) {
+    const cap = windowSize || 100;
+    const samples = [];
+    let total = 0;
+    function fmtClock(ms) {
+      const d = new Date(ms);
+      let h = d.getHours();
+      const ampm = h >= 12 ? "PM" : "AM";
+      h = h % 12 || 12;
+      const p = (n) => String(n).padStart(2, "0");
+      return h + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds()) + " " + ampm;
     }
-  };
-}
+    function fmtDuration(ms) {
+      if (!isFinite(ms) || ms < 0) return "";
+      let s = Math.round(ms / 1000);
+      const h = Math.floor(s / 3600); s -= h * 3600;
+      const m = Math.floor(s / 60); s -= m * 60;
+      if (h > 0) return h + "h " + m + "m";
+      if (m > 0) return m + "m " + s + "s";
+      return s + "s";
+    }
+    return {
+      setTotal(n) { total = n || 0; },
+      mark(completed) {
+        samples.push({ completed: completed, at: Date.now() });
+        if (samples.length > cap) samples.shift();
+      },
+      stamp() { return fmtClock(Date.now()); },
+      remainingText(completed) {
+        if (samples.length < 5 || !total) return "";
+        const first = samples[0];
+        const last = samples[samples.length - 1];
+        const items = last.completed - first.completed;
+        const span = last.at - first.at;
+        if (items <= 0 || span <= 0) return "";
+        const left = total - completed;
+        if (left <= 0) return "";
+        const ms = left * (span / items);
+        return fmtDuration(ms) + " left (done ~" + fmtClock(Date.now() + ms) + ")";
+      }
+    };
+  }
   function stableStringify(o) {
     if (o === null || typeof o !== "object") return JSON.stringify(o);
     if (Array.isArray(o)) return "[" + o.map(stableStringify).join(",") + "]";
@@ -280,6 +280,10 @@ function createEtaTracker(windowSize) {
         const PHRASE_PLACEHOLDER = "Enter phrases, one per line.";
         const PAGE_SIZE = 1000;
         const CAP_LIMIT = 10000;
+        const SPLIT_TARGET = 8000;
+        const MAX_CONCURRENT = 4;
+        const RETRY_DELAYS = [5000, 15000, 30000];
+        const RETRY_STATUSES = [429, 502, 503, 504];
         const BIG_SEARCH_THRESHOLD = 50000;
         const BOOST_WARN = 100;
         const BOOST_SEVERE = 150;
@@ -476,116 +480,116 @@ function createEtaTracker(windowSize) {
           return dismiss;
         }
         var dateChanged = false;
-let timeFilters = [];
+        let timeFilters = [];
         const allRows = [];
-  const timeFilterPills = el("div", { style: "display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 2px;" });
-  function renderTimeFilterPills() {
-    timeFilterPills.innerHTML = "";
-    for (var i = 0; i < timeFilters.length; i++) {
-      (function(idx) {
-        var tf = timeFilters[idx];
-        var pill = el("div", { style: "display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:16px;background:#fef2f2;border:1px solid #fca5a5;font-size:12px;color:#991b1b;" });
-        var label = el("span", {}, tf.start + " \u2013 " + tf.end);
-        var x = el("span", { style: "cursor:pointer;color:#ef4444;font-weight:700;font-size:14px;line-height:1;" }, "\u00d7");
-        x.onclick = function() {
-          timeFilters.splice(idx, 1);
-          renderTimeFilterPills();
-        };
-        pill.appendChild(label);
-        pill.appendChild(x);
-        timeFilterPills.appendChild(pill);
-      })(i);
-    }
-  }
-  function openTimeFilterPopup() {
-    var overlay = el("div", { style: "position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:1000003;display:flex;align-items:center;justify-content:center;" });
-    var card = el("div", { style: "background:#fff;border-radius:12px;padding:22px;width:380px;box-shadow:0 8px 30px rgba(0,0,0,.25);" });
-    card.appendChild(el("div", { style: "font-size:14px;font-weight:700;margin-bottom:4px;" }, "Time Filter"));
-    card.appendChild(el("div", { style: "font-size:11px;color:#6b7280;margin-bottom:12px;" }, "Add time windows to restrict results. Times are in CST to match Nexidia timestamps."));
-    var inputRow = el("div", { style: "display:flex;align-items:center;gap:8px;margin-bottom:10px;" });
-    inputRow.appendChild(el("span", { style: "font-size:12px;" }, "From"));
-    var startInput = el("input", { type: "time", style: "padding:4px 6px;border:1px solid #d1d5db;border-radius:6px;font-size:12px;" });
-    inputRow.appendChild(startInput);
-    inputRow.appendChild(el("span", { style: "font-size:12px;" }, "To"));
-    var endInput = el("input", { type: "time", style: "padding:4px 6px;border:1px solid #d1d5db;border-radius:6px;font-size:12px;" });
-    inputRow.appendChild(endInput);
-    var addBtn = el("button", { style: "padding:4px 12px;border-radius:6px;border:none;background:#3b82f6;color:#fff;cursor:pointer;font-size:12px;font-weight:700;" }, "Add");
-    inputRow.appendChild(addBtn);
-    card.appendChild(inputRow);
-    var listWrap = el("div", { style: "margin-bottom:14px;min-height:28px;" });
-    card.appendChild(listWrap);
-    var localFilters = timeFilters.map(function(f) { return { start: f.start, end: f.end }; });
-    function renderLocal() {
-      listWrap.innerHTML = "";
-      if (localFilters.length === 0) {
-        listWrap.appendChild(el("div", { style: "font-size:11px;color:#9ca3af;padding:4px 0;" }, "No time windows added."));
-        return;
-      }
-      for (var j = 0; j < localFilters.length; j++) {
-        (function(jj) {
-          var row = el("div", { style: "display:flex;align-items:center;justify-content:space-between;padding:4px 8px;border:1px solid #e5e7eb;border-radius:6px;margin-bottom:4px;font-size:12px;" });
-          row.appendChild(el("span", {}, localFilters[jj].start + " \u2013 " + localFilters[jj].end));
-          var del = el("span", { style: "cursor:pointer;color:#ef4444;font-weight:700;font-size:14px;line-height:1;" }, "\u00d7");
-          del.onclick = function() {
-            localFilters.splice(jj, 1);
+        const timeFilterPills = el("div", { style: "display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 2px;" });
+        function renderTimeFilterPills() {
+          timeFilterPills.innerHTML = "";
+          for (var i = 0; i < timeFilters.length; i++) {
+            (function(idx) {
+              var tf = timeFilters[idx];
+              var pill = el("div", { style: "display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:16px;background:#fef2f2;border:1px solid #fca5a5;font-size:12px;color:#991b1b;" });
+              var label = el("span", {}, tf.start + " \u2013 " + tf.end);
+              var x = el("span", { style: "cursor:pointer;color:#ef4444;font-weight:700;font-size:14px;line-height:1;" }, "\u00d7");
+              x.onclick = function() {
+                timeFilters.splice(idx, 1);
+                renderTimeFilterPills();
+              };
+              pill.appendChild(label);
+              pill.appendChild(x);
+              timeFilterPills.appendChild(pill);
+            })(i);
+          }
+        }
+        function openTimeFilterPopup() {
+          var overlay = el("div", { style: "position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:1000003;display:flex;align-items:center;justify-content:center;" });
+          var card = el("div", { style: "background:#fff;border-radius:12px;padding:22px;width:380px;box-shadow:0 8px 30px rgba(0,0,0,.25);" });
+          card.appendChild(el("div", { style: "font-size:14px;font-weight:700;margin-bottom:4px;" }, "Time Filter"));
+          card.appendChild(el("div", { style: "font-size:11px;color:#6b7280;margin-bottom:12px;" }, "Add time windows to restrict results. Times are in CST to match Nexidia timestamps."));
+          var inputRow = el("div", { style: "display:flex;align-items:center;gap:8px;margin-bottom:10px;" });
+          inputRow.appendChild(el("span", { style: "font-size:12px;" }, "From"));
+          var startInput = el("input", { type: "time", style: "padding:4px 6px;border:1px solid #d1d5db;border-radius:6px;font-size:12px;" });
+          inputRow.appendChild(startInput);
+          inputRow.appendChild(el("span", { style: "font-size:12px;" }, "To"));
+          var endInput = el("input", { type: "time", style: "padding:4px 6px;border:1px solid #d1d5db;border-radius:6px;font-size:12px;" });
+          inputRow.appendChild(endInput);
+          var addBtn = el("button", { style: "padding:4px 12px;border-radius:6px;border:none;background:#3b82f6;color:#fff;cursor:pointer;font-size:12px;font-weight:700;" }, "Add");
+          inputRow.appendChild(addBtn);
+          card.appendChild(inputRow);
+          var listWrap = el("div", { style: "margin-bottom:14px;min-height:28px;" });
+          card.appendChild(listWrap);
+          var localFilters = timeFilters.map(function(f) { return { start: f.start, end: f.end }; });
+          function renderLocal() {
+            listWrap.innerHTML = "";
+            if (localFilters.length === 0) {
+              listWrap.appendChild(el("div", { style: "font-size:11px;color:#9ca3af;padding:4px 0;" }, "No time windows added."));
+              return;
+            }
+            for (var j = 0; j < localFilters.length; j++) {
+              (function(jj) {
+                var row = el("div", { style: "display:flex;align-items:center;justify-content:space-between;padding:4px 8px;border:1px solid #e5e7eb;border-radius:6px;margin-bottom:4px;font-size:12px;" });
+                row.appendChild(el("span", {}, localFilters[jj].start + " \u2013 " + localFilters[jj].end));
+                var del = el("span", { style: "cursor:pointer;color:#ef4444;font-weight:700;font-size:14px;line-height:1;" }, "\u00d7");
+                del.onclick = function() {
+                  localFilters.splice(jj, 1);
+                  renderLocal();
+                };
+                row.appendChild(del);
+                listWrap.appendChild(row);
+              })(j);
+            }
+          }
+          renderLocal();
+          addBtn.onclick = function() {
+            if (!startInput.value || !endInput.value) { alert("Please select both a start and end time."); return; }
+            if (startInput.value >= endInput.value) { alert("Start time must be before end time."); return; }
+            localFilters.push({ start: startInput.value, end: endInput.value });
+            startInput.value = "";
+            endInput.value = "";
             renderLocal();
           };
-          row.appendChild(del);
-          listWrap.appendChild(row);
-        })(j);
-      }
-    }
-    renderLocal();
-    addBtn.onclick = function() {
-      if (!startInput.value || !endInput.value) { alert("Please select both a start and end time."); return; }
-      if (startInput.value >= endInput.value) { alert("Start time must be before end time."); return; }
-      localFilters.push({ start: startInput.value, end: endInput.value });
-      startInput.value = "";
-      endInput.value = "";
-      renderLocal();
-    };
-    var btnRow = el("div", { style: "display:flex;justify-content:flex-end;gap:8px;" });
-    var applyBtn = el("button", { style: "padding:6px 18px;border-radius:8px;border:none;background:linear-gradient(135deg,#6366f1,#818cf8);color:#fff;cursor:pointer;font-size:12px;font-weight:700;" }, "Apply");
-    applyBtn.onclick = function() {
-      timeFilters = localFilters;
-      renderTimeFilterPills();
-      overlay.remove();
-    };
-    var cancelBtn = el("button", { style: "padding:6px 18px;border-radius:8px;border:1px solid #d1d5db;background:#fff;color:#374151;cursor:pointer;font-size:12px;font-weight:600;" }, "Cancel");
-    cancelBtn.onclick = function() { overlay.remove(); };
-    btnRow.appendChild(cancelBtn);
-    btnRow.appendChild(applyBtn);
-    card.appendChild(btnRow);
-    overlay.appendChild(card);
-    document.body.appendChild(overlay);
-  }
-  function generateDateFilters(fromVal, toVal, activeTimeFilters) {
-    return { parameterName: "recordedDateTime", operator: "BETWEEN", type: "DATE", value: { firstValue: isoStart(fromVal), secondValue: isoEnd(toVal) } };
-  }
-  function filterRowsByTimeWindows(rows, windows) {
-    if (!windows || !windows.length) return rows;
-    var parsed = [];
-    for (var w = 0; w < windows.length; w++) {
-      var sp = windows[w].start.split(":");
-      var ep = windows[w].end.split(":");
-      parsed.push({ startMin: parseInt(sp[0], 10) * 60 + parseInt(sp[1], 10), endMin: parseInt(ep[0], 10) * 60 + parseInt(ep[1], 10) });
-    }
-    var out = [];
-    for (var i = 0; i < rows.length; i++) {
-      var ts = getFieldValue(rows[i].row, "recordedDateTime");
-      if (!ts) continue;
-      var dt = new Date(ts);
-      if (isNaN(dt.getTime())) continue;
-      var totalMin = dt.getUTCHours() * 60 + dt.getUTCMinutes();
-      for (var p = 0; p < parsed.length; p++) {
-        if (totalMin >= parsed[p].startMin && totalMin < parsed[p].endMin) {
-          out.push(rows[i]);
-          break;
+          var btnRow = el("div", { style: "display:flex;justify-content:flex-end;gap:8px;" });
+          var applyBtn = el("button", { style: "padding:6px 18px;border-radius:8px;border:none;background:linear-gradient(135deg,#6366f1,#818cf8);color:#fff;cursor:pointer;font-size:12px;font-weight:700;" }, "Apply");
+          applyBtn.onclick = function() {
+            timeFilters = localFilters;
+            renderTimeFilterPills();
+            overlay.remove();
+          };
+          var cancelBtn = el("button", { style: "padding:6px 18px;border-radius:8px;border:1px solid #d1d5db;background:#fff;color:#374151;cursor:pointer;font-size:12px;font-weight:600;" }, "Cancel");
+          cancelBtn.onclick = function() { overlay.remove(); };
+          btnRow.appendChild(cancelBtn);
+          btnRow.appendChild(applyBtn);
+          card.appendChild(btnRow);
+          overlay.appendChild(card);
+          document.body.appendChild(overlay);
         }
-      }
-    }
-    return out;
-  }
+        function generateDateFilters(fromVal, toVal, activeTimeFilters) {
+          return { parameterName: "recordedDateTime", operator: "BETWEEN", type: "DATE", value: { firstValue: isoStart(fromVal), secondValue: isoEnd(toVal) } };
+        }
+        function filterRowsByTimeWindows(rows, windows) {
+          if (!windows || !windows.length) return rows;
+          var parsed = [];
+          for (var w = 0; w < windows.length; w++) {
+            var sp = windows[w].start.split(":");
+            var ep = windows[w].end.split(":");
+            parsed.push({ startMin: parseInt(sp[0], 10) * 60 + parseInt(sp[1], 10), endMin: parseInt(ep[0], 10) * 60 + parseInt(ep[1], 10) });
+          }
+          var out = [];
+          for (var i = 0; i < rows.length; i++) {
+            var ts = getFieldValue(rows[i].row, "recordedDateTime");
+            if (!ts) continue;
+            var dt = new Date(ts);
+            if (isNaN(dt.getTime())) continue;
+            var totalMin = dt.getUTCHours() * 60 + dt.getUTCMinutes();
+            for (var p = 0; p < parsed.length; p++) {
+              if (totalMin >= parsed[p].startMin && totalMin < parsed[p].endMin) {
+                out.push(rows[i]);
+                break;
+              }
+            }
+          }
+          return out;
+        }
         function getActiveStorageNames(excludeEntry) {
           const set = new Set();
           for (let i = 0; i < allRows.length; i++) {
@@ -915,7 +919,7 @@ let timeFilters = [];
             parallel.fieldLabelWrap.title = displayName;
           }
         }
-function buildPaneEl(paneIndex) {
+        function buildPaneEl(paneIndex) {
           const paneEl = el("div", { style: "background:#fff;border-radius:14px;border:1px solid rgba(59,130,246,0.18);padding:18px 20px 14px;box-sizing:border-box;flex-shrink:0;position:relative;box-shadow:0 2px 10px rgba(59,130,246,0.06);" });
           paneEl.appendChild(el("div", { style: "font-size:16px;font-weight:700;color:#1e3a5f;margin-bottom:14px;" }, "Search Fields"));
           const rowsContainer = el("div", {});
@@ -1056,8 +1060,8 @@ function buildPaneEl(paneIndex) {
           fromDate.input.valueAsDate = newMonthAgo;
           toDate.input.valueAsDate = newToday;
           dateChanged = false;
-      timeFilters = [];
-      renderTimeFilterPills();
+          timeFilters = [];
+          renderTimeFilterPills();
           while (panes.length > 1) {
             const last = panes[panes.length - 1];
             for (let i = 0; i < last.rows.length; i++) { const idx = allRows.indexOf(last.rows[i]); if (idx !== -1) allRows.splice(idx, 1); }
@@ -1095,12 +1099,12 @@ function buildPaneEl(paneIndex) {
         card.appendChild(hr());
         const dateSectionWrapper = el("div", { style: "margin-bottom:0;" });
         var dateHeaderRow = el("div", { style: "display:flex;align-items:center;gap:10px;margin:10px 0;" });
-    dateHeaderRow.appendChild(el("div", { style: "font-size:15px;font-weight:600;" }, "Date Range"));
-    var addTimeFilterBtn = el("button", { style: "padding:4px 12px;border-radius:6px;border:1px solid #6366f1;background:#fff;color:#6366f1;cursor:pointer;font-size:11px;font-weight:600;" }, "Add Time Filter");
-    addTimeFilterBtn.onclick = function() { openTimeFilterPopup(); };
-    dateHeaderRow.appendChild(addTimeFilterBtn);
-    dateSectionWrapper.appendChild(dateHeaderRow);
-    dateSectionWrapper.appendChild(timeFilterPills);
+        dateHeaderRow.appendChild(el("div", { style: "font-size:15px;font-weight:600;" }, "Date Range"));
+        var addTimeFilterBtn = el("button", { style: "padding:4px 12px;border-radius:6px;border:1px solid #6366f1;background:#fff;color:#6366f1;cursor:pointer;font-size:11px;font-weight:600;" }, "Add Time Filter");
+        addTimeFilterBtn.onclick = function() { openTimeFilterPopup(); };
+        dateHeaderRow.appendChild(addTimeFilterBtn);
+        dateSectionWrapper.appendChild(dateHeaderRow);
+        dateSectionWrapper.appendChild(timeFilterPills);
         const today = new Date();
         const monthAgo = new Date(today);
         monthAgo.setMonth(today.getMonth() - 1);
@@ -1164,7 +1168,7 @@ function buildPaneEl(paneIndex) {
             }, 120);
           }
         });
-        window.addEventListener("resize", resizePanes);        
+        window.addEventListener("resize", resizePanes);
         function formatDateDisplay(isoStr) {
           if (!isoStr) return isoStr;
           const parts = isoStr.split("-");
@@ -1259,7 +1263,7 @@ function buildPaneEl(paneIndex) {
             total += Math.pow(2, zeros || 0);
           }
           return total;
-        }          
+        }
         function buildBoostSimple(numStr) {
           const base = digitToWords(numStr);
           const result = [base];
@@ -1484,13 +1488,15 @@ function buildPaneEl(paneIndex) {
         async function executeSearch(runSets, baseFields, dateFilter, labelPrefix, sessionToken, excludeGroup, jobId) {
           const merged = new Map();
           const passthroughNoKey = [];
-          const totalRuns = runSets.length;
           const distinctPhraseLabels = new Set();
+          const phraseOrder = new Map();
           const ctx = {
             segmentsCompleted: 0,
             estimatedSegments: 0,
             totalFetched: 0,
             totalKept: 0,
+            runsDone: 0,
+            totalRuns: 0,
             bigSearchWarned: false,
             atomicCapWarned: false
           };
@@ -1516,10 +1522,40 @@ function buildPaneEl(paneIndex) {
             } catch (_) {}
           }
           const eta = createEtaTracker(100);
+          let activeRequests = 0;
+          const requestQueue = [];
+          function pumpQueue() {
+            while (activeRequests < MAX_CONCURRENT && requestQueue.length) {
+              const item = requestQueue.shift();
+              activeRequests++;
+              Promise.resolve()
+                .then(item.task)
+                .then(item.resolve, item.reject)
+                .finally(() => { activeRequests--; pumpQueue(); });
+            }
+          }
+          function runLimited(task) {
+            return new Promise((resolve, reject) => {
+              requestQueue.push({ task, resolve, reject });
+              pumpQueue();
+            });
+          }
+          function isStopped() {
+            return !isSessionCurrent(sessionToken) || abortController.signal.aborted;
+          }
+          function statusText() {
+            return "Searching (" + labelPrefix + ")... " + ctx.runsDone + " of " + ctx.totalRuns + " finished";
+          }
+          function progressPct() {
+            return Math.min(85, 25 + Math.floor((ctx.segmentsCompleted / Math.max(1, ctx.estimatedSegments)) * 55));
+          }
           function progressMeta() {
             eta.setTotal(Math.max(ctx.estimatedSegments, ctx.segmentsCompleted));
             const line = eta.remainingText(ctx.segmentsCompleted);
-            return "Segments: " + ctx.segmentsCompleted + " of ~" + Math.max(ctx.estimatedSegments, ctx.segmentsCompleted) + " \u2022 Rows: " + ctx.totalKept + " \u2022 " + eta.stamp() + (line ? "\n" + line : "");
+            return "Segments: " + ctx.segmentsCompleted + " of ~" + Math.max(ctx.estimatedSegments, ctx.segmentsCompleted) + " \u2022 Rows: " + ctx.totalKept + " \u2022 Requests running: " + activeRequests + " \u2022 " + eta.stamp() + (line ? "\n" + line : "");
+          }
+          function refreshProgress(msg) {
+            progressUI.set(msg || statusText(), progressPct(), progressMeta());
           }
           async function persistSegment(segmentHash, rows, phraseLabel) {
             if (!jobId) return;
@@ -1529,6 +1565,7 @@ function buildPaneEl(paneIndex) {
           }
           async function bumpJobProgress() {
             eta.mark(ctx.segmentsCompleted);
+            refreshProgress();
             if (!jobId) return;
             try {
               await updateJob(jobId, {
@@ -1538,15 +1575,14 @@ function buildPaneEl(paneIndex) {
               });
             } catch (_) {}
           }
-          async function probeTotalResults(keywordGroup, phraseFilter, dfilter) {
-            if (!isSessionCurrent(sessionToken)) return { total: -1, bailed: false };
+          function buildPayload(keywordGroup, phraseFilter, dfilter, from, to) {
             const interactionFilters = [];
             if (keywordGroup) interactionFilters.push(Object.assign({ disabled: false }, keywordGroup));
             if (phraseFilter) interactionFilters.push(Object.assign({ disabled: false }, phraseFilter));
             if (excludeGroup) interactionFilters.push(Object.assign({ disabled: false }, excludeGroup));
-            const payload = {
+            return {
               languageFilter: { languages: [] }, namedSetId: null,
-              from: 0, to: 1, fields: ["UDFVarchar110"],
+              from, to, fields: baseFields,
               query: {
                 operator: "AND", invertOperator: false, disabled: false,
                 filters: [
@@ -1555,72 +1591,84 @@ function buildPaneEl(paneIndex) {
                 ]
               }
             };
-            let res;
-            try {
-              res = await fetch(SEARCH_URL, {
-                method: "POST", credentials: "include",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(payload),
-                signal: abortController.signal
-              });
-            } catch (err) {
-              if (err.name === "AbortError") return { total: -1, bailed: false };
-              throw err;
-            }
-            if (!res.ok) return { total: 0, bailed: true };
-            const sr = await safeRead(res);
-            const total = sr.json && typeof sr.json.totalResults === "number" ? sr.json.totalResults : 0;
-            const avail = sr.json && typeof sr.json.totalAvailableResults === "number" ? sr.json.totalAvailableResults : 0;
-            const errReason = sr.json && sr.json.errorReason ? sr.json.errorReason : "";
-            const bailed = (total === 0 && avail >= CAP_LIMIT) || !!errReason;
-            return { total, bailed, errReason };
           }
-          async function fetchSegment(keywordGroup, phraseFilter, dfilter, statusLabel) {
-            let from = 0;
-            const setRows = [];
-            while (true) {
-              if (!isSessionCurrent(sessionToken)) return null;
-              const interactionFilters = [];
-              if (keywordGroup) interactionFilters.push(Object.assign({ disabled: false }, keywordGroup));
-              if (phraseFilter) interactionFilters.push(Object.assign({ disabled: false }, phraseFilter));
-              if (excludeGroup) interactionFilters.push(Object.assign({ disabled: false }, excludeGroup));
-              const payload = {
-                languageFilter: { languages: [] }, namedSetId: null,
-                from, to: from + PAGE_SIZE, fields: baseFields,
-                query: {
-                  operator: "AND", invertOperator: false, disabled: false,
-                  filters: [
-                    { operator: "AND", invertOperator: false, filterType: "interactions", disabled: false, filters: interactionFilters },
-                    Object.assign({ disabled: false }, dfilter)
-                  ]
+          function postSearch(payload) {
+            return runLimited(async () => {
+              for (let attempt = 0; ; attempt++) {
+                if (isStopped()) return null;
+                let res;
+                try {
+                  res = await fetch(SEARCH_URL, {
+                    method: "POST", credentials: "include",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(payload),
+                    signal: abortController.signal
+                  });
+                } catch (err) {
+                  if (err.name === "AbortError") return null;
+                  if (attempt < RETRY_DELAYS.length) {
+                    console.warn("[NexidiaSearch] network error, retrying:", err.message);
+                    await sleep(RETRY_DELAYS[attempt]);
+                    continue;
+                  }
+                  throw err;
                 }
-              };
-              api.setShared("lastSearchQuery", payload);
-              let res;
-              try {
-                res = await fetch(SEARCH_URL, {
-                  method: "POST", credentials: "include",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify(payload),
-                  signal: abortController.signal
-                });
-              } catch (err) {
-                if (err.name === "AbortError") return null;
-                throw err;
+                if (!res.ok && RETRY_STATUSES.includes(res.status) && attempt < RETRY_DELAYS.length) {
+                  console.warn("[NexidiaSearch] HTTP " + res.status + ", retrying");
+                  await sleep(RETRY_DELAYS[attempt]);
+                  continue;
+                }
+                const sr = await safeRead(res);
+                return { ok: res.ok, status: res.status, json: sr.json, text: sr.text };
               }
-              if (!res.ok) { const sr = await safeRead(res); throw new Error("Search failed: HTTP " + res.status + "\n" + sr.text.slice(0, 300)); }
-              const sr = await safeRead(res);
-              const rows = pickRows(sr.json);
-              if (!rows.length) break;
-              for (let ri = 0; ri < rows.length; ri++) setRows.push(rows[ri]);
-              ctx.totalFetched += rows.length;
-              progressUI.set(statusLabel, Math.min(80, 25 + Math.floor((ctx.segmentsCompleted / Math.max(1, ctx.estimatedSegments)) * 55)), progressMeta());
-              checkHeavySearch();
-              if (rows.length < PAGE_SIZE) break;
-              from += PAGE_SIZE;
-              await sleep(250);
+            });
+          }
+          async function fetchPage(keywordGroup, phraseFilter, dfilter, from, isFirst) {
+            const payload = buildPayload(keywordGroup, phraseFilter, dfilter, from, from + PAGE_SIZE);
+            api.setShared("lastSearchQuery", payload);
+            const resp = await postSearch(payload);
+            if (resp === null) return null;
+            if (!resp.ok) {
+              if (isFirst) return { rows: [], total: 0, bailed: true, errReason: "HTTP " + resp.status };
+              throw new Error("Search failed: HTTP " + resp.status + "\n" + String(resp.text || "").slice(0, 300));
             }
-            return setRows;
+            const json = resp.json;
+            const rows = pickRows(json);
+            const total = json && typeof json.totalResults === "number" ? json.totalResults : null;
+            const avail = json && typeof json.totalAvailableResults === "number" ? json.totalAvailableResults : 0;
+            const errReason = json && json.errorReason ? json.errorReason : "";
+            const bailed = isFirst && ((total === 0 && avail >= CAP_LIMIT) || !!errReason);
+            if (!isFirst) {
+              ctx.totalFetched += rows.length;
+              checkHeavySearch();
+            }
+            refreshProgress();
+            return { rows, total, bailed, errReason };
+          }
+          async function fetchRemainingPages(keywordGroup, phraseFilter, dfilter, firstRows, total) {
+            const out = [];
+            for (let i = 0; i < firstRows.length; i++) out.push(firstRows[i]);
+            if (firstRows.length < PAGE_SIZE) return out;
+            if (typeof total === "number") {
+              const limit = Math.min(total, CAP_LIMIT);
+              const offsets = [];
+              for (let from = PAGE_SIZE; from < limit; from += PAGE_SIZE) offsets.push(from);
+              const pages = await Promise.all(offsets.map((from) => fetchPage(keywordGroup, phraseFilter, dfilter, from, false)));
+              for (const p of pages) {
+                if (p === null) return null;
+                for (let i = 0; i < p.rows.length; i++) out.push(p.rows[i]);
+              }
+              return out;
+            }
+            let from = PAGE_SIZE;
+            while (from < CAP_LIMIT) {
+              const p = await fetchPage(keywordGroup, phraseFilter, dfilter, from, false);
+              if (p === null) return null;
+              for (let i = 0; i < p.rows.length; i++) out.push(p.rows[i]);
+              if (p.rows.length < PAGE_SIZE) break;
+              from += PAGE_SIZE;
+            }
+            return out;
           }
           function countSplittableValues(kg) {
             if (!kg || !kg.filters) return 0;
@@ -1640,7 +1688,7 @@ function buildPaneEl(paneIndex) {
             const endDay = Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), end.getUTCDate());
             return Math.floor((endDay - startDay) / (24 * 60 * 60 * 1000)) + 1;
           }
-          function splitKeywordGroup(kg) {
+          function splitKeywordGroup(kg, pieces) {
             if (!kg || !kg.filters) return null;
             let targetIdx = -1, targetLen = 1;
             for (let i = 0; i < kg.filters.length; i++) {
@@ -1653,17 +1701,19 @@ function buildPaneEl(paneIndex) {
             if (targetIdx === -1) return null;
             const targetFilter = kg.filters[targetIdx];
             const vals = targetFilter.value;
-            const mid = Math.ceil(vals.length / 2);
-            const leftVals = vals.slice(0, mid);
-            const rightVals = vals.slice(mid);
-            function rebuild(newVals) {
+            const n = Math.max(2, Math.min(pieces, vals.length));
+            const out = [];
+            for (let i = 0; i < n; i++) {
+              const startIdx = Math.floor(i * vals.length / n);
+              const endIdx = Math.floor((i + 1) * vals.length / n);
+              if (endIdx <= startIdx) continue;
               const newFilters = kg.filters.slice();
-              newFilters[targetIdx] = Object.assign({}, targetFilter, { value: newVals });
-              return Object.assign({}, kg, { filters: newFilters });
+              newFilters[targetIdx] = Object.assign({}, targetFilter, { value: vals.slice(startIdx, endIdx) });
+              out.push(Object.assign({}, kg, { filters: newFilters }));
             }
-            return [rebuild(leftVals), rebuild(rightVals)];
+            return out.length >= 2 ? out : null;
           }
-          function splitDateFilter(df) {
+          function splitDateFilter(df, pieces) {
             if (!df || !df.value) return null;
             const start = new Date(df.value.firstValue);
             const end = new Date(df.value.secondValue);
@@ -1674,45 +1724,42 @@ function buildPaneEl(paneIndex) {
             if (startDay.getTime() >= endDay.getTime()) return null;
             const totalDays = Math.round((endDay.getTime() - startDay.getTime()) / dayMs) + 1;
             if (totalDays < 2) return null;
-            const halfDays = Math.floor(totalDays / 2);
-            const midDay = new Date(startDay.getTime() + (halfDays - 1) * dayMs);
-            const nextDay = new Date(startDay.getTime() + halfDays * dayMs);
             function fmt(d) {
               const y = d.getUTCFullYear();
               const m = String(d.getUTCMonth() + 1).padStart(2, "0");
               const dd = String(d.getUTCDate()).padStart(2, "0");
               return y + "-" + m + "-" + dd;
             }
-            return [
-              Object.assign({}, df, { value: { firstValue: fmt(startDay) + "T00:00:00Z", secondValue: fmt(midDay) + "T23:59:59Z" } }),
-              Object.assign({}, df, { value: { firstValue: fmt(nextDay) + "T00:00:00Z", secondValue: fmt(endDay) + "T23:59:59Z" } })
-            ];
+            const n = Math.max(2, Math.min(pieces, totalDays));
+            const out = [];
+            for (let i = 0; i < n; i++) {
+              const firstIdx = Math.floor(i * totalDays / n);
+              const lastIdx = Math.floor((i + 1) * totalDays / n) - 1;
+              if (lastIdx < firstIdx) continue;
+              const a = new Date(startDay.getTime() + firstIdx * dayMs);
+              const b = new Date(startDay.getTime() + lastIdx * dayMs);
+              out.push(Object.assign({}, df, { value: { firstValue: fmt(a) + "T00:00:00Z", secondValue: fmt(b) + "T23:59:59Z" } }));
+            }
+            return out.length >= 2 ? out : null;
           }
-          function chooseSplit(kg, df) {
+          function chooseSplit(kg, df, pieces) {
             const valCount = countSplittableValues(kg);
             const dayCount = countDateDays(df);
             const canValues = valCount >= 2;
             const canDate = dayCount >= 2;
             if (!canValues && !canDate) return null;
-            if (canValues && !canDate) {
-              const parts = splitKeywordGroup(kg);
+            function byValues() {
+              const parts = splitKeywordGroup(kg, pieces);
               return parts ? parts.map(function(p) { return { kg: p, df: df }; }) : null;
             }
-            if (!canValues && canDate) {
-              const parts = splitDateFilter(df);
+            function byDate() {
+              const parts = splitDateFilter(df, pieces);
               return parts ? parts.map(function(p) { return { kg: kg, df: p }; }) : null;
             }
-            if (valCount >= dayCount) {
-              const parts = splitKeywordGroup(kg);
-              if (parts) return parts.map(function(p) { return { kg: p, df: df }; });
-              const parts2 = splitDateFilter(df);
-              return parts2 ? parts2.map(function(p) { return { kg: kg, df: p }; }) : null;
-            } else {
-              const parts = splitDateFilter(df);
-              if (parts) return parts.map(function(p) { return { kg: kg, df: p }; });
-              const parts2 = splitKeywordGroup(kg);
-              return parts2 ? parts2.map(function(p) { return { kg: p, df: df }; }) : null;
-            }
+            if (canValues && !canDate) return byValues();
+            if (!canValues && canDate) return byDate();
+            if (valCount >= dayCount) return byValues() || byDate();
+            return byDate() || byValues();
           }
           function showAtomicCapWarning() {
             if (ctx.atomicCapWarned) return;
@@ -1720,7 +1767,12 @@ function buildPaneEl(paneIndex) {
             warnings.partial = "\u26A0 A search segment hit the 10,000 result limit and could not be split further. Results from that segment are partial. To see more, narrow your search by shortening the date range or searching fewer values at once.";
             refreshWarnings();
           }
-          async function runWithSplit(keywordGroup, phraseFilter, dfilter, statusLabel, depth) {
+          async function finishSegment(segHash, rows) {
+            ctx.segmentsCompleted++;
+            await persistSegment(segHash, rows, null);
+            await bumpJobProgress();
+          }
+          async function runWithSplit(keywordGroup, phraseFilter, dfilter, depth) {
             const segHash = computeSegmentHash(keywordGroup, phraseFilter, dfilter, excludeGroup);
             const cached = cachedSegments.get(segHash);
             if (cached && Array.isArray(cached.rows)) {
@@ -1728,102 +1780,131 @@ function buildPaneEl(paneIndex) {
               await bumpJobProgress();
               return cached.rows;
             }
-            const probe = await probeTotalResults(keywordGroup, phraseFilter, dfilter);
-            if (probe.total === -1) return null;
-            if (probe.bailed) {
+            const first = await fetchPage(keywordGroup, phraseFilter, dfilter, 0, true);
+            if (first === null) return null;
+            if (first.bailed) {
               if (!ctx.bailedSegments) ctx.bailedSegments = [];
-              ctx.bailedSegments.push({ depth, errReason: probe.errReason || "" });
-              console.warn("[NexidiaSearch] Server bailed on probe, skipping segment:", probe.errReason);
-              ctx.segmentsCompleted++;
-              await persistSegment(segHash, [], null);
-              await bumpJobProgress();
+              ctx.bailedSegments.push({ depth, errReason: first.errReason || "" });
+              console.warn("[NexidiaSearch] Server bailed on segment, skipping:", first.errReason);
+              await finishSegment(segHash, []);
               return [];
             }
-            if (probe.total === 0) {
-              ctx.segmentsCompleted++;
-              await persistSegment(segHash, [], null);
-              await bumpJobProgress();
+            if (first.total === 0 || (first.total === null && !first.rows.length)) {
+              await finishSegment(segHash, []);
               return [];
             }
-            if (probe.total > CAP_LIMIT) {
-              const splits = chooseSplit(keywordGroup, dfilter);
-              if (!splits) {
-                progressUI.set("No further splits possible. Pulling capped 10K...", null, progressMeta());
-                const rows = await fetchSegment(keywordGroup, phraseFilter, dfilter, statusLabel);
-                if (rows === null) return null;
-                ctx.segmentsCompleted++;
-                await persistSegment(segHash, rows, null);
-                await bumpJobProgress();
-                showAtomicCapWarning();
-                return rows;
+            if (first.total !== null && first.total > CAP_LIMIT) {
+              const splits = chooseSplit(keywordGroup, dfilter, Math.ceil(first.total / SPLIT_TARGET));
+              if (splits) {
+                ctx.estimatedSegments += splits.length - 1;
+                refreshProgress("Result count " + first.total.toLocaleString() + " exceeds 10K. Splitting into " + splits.length + " parts...");
+                const parts = await Promise.all(splits.map((s) => runWithSplit(s.kg, phraseFilter, s.df, depth + 1)));
+                const out = [];
+                for (const p of parts) {
+                  if (p === null) return null;
+                  for (let i = 0; i < p.length; i++) out.push(p[i]);
+                }
+                return out;
               }
-              ctx.estimatedSegments += splits.length - 1;
-              progressUI.set("Result count " + probe.total + " exceeds 10K. Splitting search...", null, progressMeta());
-              const out = [];
-              for (let si2 = 0; si2 < splits.length; si2++) {
-                const sub = splits[si2];
-                const subRows = await runWithSplit(sub.kg, phraseFilter, sub.df, statusLabel, depth + 1);
-                if (subRows === null) return null;
-                for (let ri2 = 0; ri2 < subRows.length; ri2++) out.push(subRows[ri2]);
-              }
-              return out;
+              refreshProgress("No further splits possible. Pulling capped 10K...");
+              ctx.totalFetched += first.rows.length;
+              checkHeavySearch();
+              const capped = await fetchRemainingPages(keywordGroup, phraseFilter, dfilter, first.rows, CAP_LIMIT);
+              if (capped === null) return null;
+              await finishSegment(segHash, capped);
+              showAtomicCapWarning();
+              return capped;
             }
-            const rows = await fetchSegment(keywordGroup, phraseFilter, dfilter, statusLabel);
+            ctx.totalFetched += first.rows.length;
+            checkHeavySearch();
+            const rows = await fetchRemainingPages(keywordGroup, phraseFilter, dfilter, first.rows, first.total);
             if (rows === null) return null;
-            ctx.segmentsCompleted++;
-            await persistSegment(segHash, rows, null);
-            await bumpJobProgress();
+            await finishSegment(segHash, rows);
             return rows;
           }
-          for (let si = 0; si < runSets.length; si++) {
-            const runSet = runSets[si];
-            const phraseExpansions = runSet.phraseGroups.length > 0
-              ? runSet.phraseGroups : [{ group: null, display: null }];
-            ctx.estimatedSegments += phraseExpansions.length;
+          function mergeRows(setRows, rowLabel, runIdx) {
+            for (let ri = 0; ri < setRows.length; ri++) {
+              const r = setRows[ri];
+              const transId = getFieldValue(r, "UDFVarchar110");
+              const normTransId = (transId && transId.trim() && transId !== "0") ? transId.trim() : null;
+              if (!normTransId) {
+                passthroughNoKey.push({ row: r, phrases: rowLabel !== null ? [rowLabel] : [], runIdx });
+                continue;
+              }
+              const existing = merged.get(normTransId);
+              if (!existing) {
+                merged.set(normTransId, { row: r, phrases: rowLabel !== null ? [rowLabel] : [], runIdx });
+              } else {
+                if (runIdx < existing.runIdx) existing.runIdx = runIdx;
+                if (rowLabel !== null && !existing.phrases.includes(rowLabel)) existing.phrases.push(rowLabel);
+                for (let fi = 0; fi < baseFields.length; fi++) {
+                  const k = baseFields[fi];
+                  const cur = getFieldValue(existing.row, k);
+                  if (cur && cur !== "0") continue;
+                  const nxt = getFieldValue(r, k);
+                  if (nxt && nxt !== "0") existing.row[k] = nxt;
+                }
+              }
+            }
+            ctx.totalKept = merged.size + passthroughNoKey.length;
           }
+          const jobs = [];
           for (let si = 0; si < runSets.length; si++) {
             const runSet = runSets[si];
             const phraseExpansions = runSet.phraseGroups.length > 0
               ? runSet.phraseGroups : [{ group: null, display: null }];
             for (let ei = 0; ei < phraseExpansions.length; ei++) {
               const expansion = phraseExpansions[ei];
-              if (expansion.display !== null) distinctPhraseLabels.add(expansion.display);
-              const statusLabel = "Searching (" + labelPrefix + " " + (si + 1) + "/" + totalRuns + ")...";
-              progressUI.set(statusLabel, 25, progressMeta());
-              const setRows = await runWithSplit(runSet.keywordGroup, expansion.group, dateFilter, statusLabel, 1);
-              if (setRows === null) return null;
-              const rowLabel = expansion.display !== null ? expansion.display : null;
-              for (let ri = 0; ri < setRows.length; ri++) {
-                const r = setRows[ri];
-                const transId = getFieldValue(r, "UDFVarchar110");
-                const normTransId = (transId && transId.trim() && transId !== "0") ? transId.trim() : null;
-                if (!normTransId) {
-                  passthroughNoKey.push({ row: r, phrases: rowLabel !== null ? [rowLabel] : [] });
-                  continue;
-                }
-                const existing = merged.get(normTransId);
-                if (!existing) {
-                  merged.set(normTransId, { row: r, phrases: rowLabel !== null ? [rowLabel] : [] });
-                } else {
-                  if (rowLabel !== null && !existing.phrases.includes(rowLabel)) existing.phrases.push(rowLabel);
-                  for (let fi = 0; fi < baseFields.length; fi++) {
-                      const k = baseFields[fi];
-                      const cur = getFieldValue(existing.row, k);
-                      if (cur && cur !== "0") continue;
-                      const nxt = getFieldValue(r, k);
-                      if (nxt && nxt !== "0") existing.row[k] = nxt;
-                    }
-                  }
-                }
-                ctx.totalKept = merged.size + passthroughNoKey.length;
-                progressUI.set(statusLabel, Math.min(85, 25 + Math.floor((ctx.segmentsCompleted / Math.max(1, ctx.estimatedSegments)) * 55)), progressMeta());
+              if (expansion.display !== null) {
+                distinctPhraseLabels.add(expansion.display);
+                if (!phraseOrder.has(expansion.display)) phraseOrder.set(expansion.display, phraseOrder.size);
               }
+              jobs.push({ keywordGroup: runSet.keywordGroup, group: expansion.group, display: expansion.display, runIdx: jobs.length });
             }
+          }
+          ctx.totalRuns = jobs.length;
+          ctx.estimatedSegments = jobs.length;
+          progressUI.set(statusText(), 25, progressMeta());
+          let outcomes;
+          try {
+            outcomes = await Promise.all(jobs.map(async (job) => {
+              const setRows = await runWithSplit(job.keywordGroup, job.group, dateFilter, 1);
+              if (setRows === null) return false;
+              mergeRows(setRows, job.display, job.runIdx);
+              ctx.runsDone++;
+              refreshProgress();
+              return true;
+            }));
+          } catch (err) {
+            abortController.abort();
+            throw err;
+          }
+          if (outcomes.some((o) => !o)) return null;
           if (!isSessionCurrent(sessionToken)) return null;
+          function phraseRank(label) {
+            const v = phraseOrder.get(label);
+            return typeof v === "number" ? v : Number.MAX_SAFE_INTEGER;
+          }
+          function orderPhrases(list) {
+            if (list.length > 1) list.sort((a, b) => phraseRank(a) - phraseRank(b));
+            return list;
+          }
+          const keyed = Array.from(merged.values());
+          keyed.sort((a, b) => a.runIdx - b.runIdx);
+          passthroughNoKey.sort((a, b) => a.runIdx - b.runIdx);
           const finalRows = [];
           let maxPhraseCols = 1;
-          for (const v of merged.values()) { if (v.phrases.length > maxPhraseCols) maxPhraseCols = v.phrases.length; finalRows.push(v); }
-          for (let i = 0; i < passthroughNoKey.length; i++) { if (passthroughNoKey[i].phrases.length > maxPhraseCols) maxPhraseCols = passthroughNoKey[i].phrases.length; finalRows.push(passthroughNoKey[i]); }
+          for (let i = 0; i < keyed.length; i++) {
+            const v = keyed[i];
+            const phrases = orderPhrases(v.phrases);
+            if (phrases.length > maxPhraseCols) maxPhraseCols = phrases.length;
+            finalRows.push({ row: v.row, phrases });
+          }
+          for (let i = 0; i < passthroughNoKey.length; i++) {
+            const v = passthroughNoKey[i];
+            if (v.phrases.length > maxPhraseCols) maxPhraseCols = v.phrases.length;
+            finalRows.push({ row: v.row, phrases: v.phrases });
+          }
           return { finalRows, maxPhraseCols, includePhraseCol: distinctPhraseLabels.size >= 2, partial: ctx.atomicCapWarned };
         }
         //##> No-results terminus. Replaces the old dead-end alert. Offers a way back to the
@@ -1893,7 +1974,7 @@ function buildPaneEl(paneIndex) {
           return {
             dateFrom: fromDate.input.value,
             dateTo: toDate.input.value,
-        timeFilters: timeFilters.map(function(f) { return { start: f.start, end: f.end }; }),
+            timeFilters: timeFilters.map(function(f) { return { start: f.start, end: f.end }; }),
             panes: panes.map(function(pane) {
               const filters = [];
               const phrases = [];
@@ -1913,8 +1994,8 @@ function buildPaneEl(paneIndex) {
         function deserializeSearch(payload) {
           if (payload.dateFrom) { fromDate.input.value = payload.dateFrom; dateChanged = true; }
           if (payload.dateTo) { toDate.input.value = payload.dateTo; dateChanged = true; }
-      timeFilters = (payload.timeFilters || []).map(function(f) { return { start: f.start, end: f.end }; });
-      renderTimeFilterPills();
+          timeFilters = (payload.timeFilters || []).map(function(f) { return { start: f.start, end: f.end }; });
+          renderTimeFilterPills();
           while (panes.length > 1) {
             const last = panes[panes.length - 1];
             for (let i = 0; i < last.rows.length; i++) { const idx = allRows.indexOf(last.rows[i]); if (idx !== -1) allRows.splice(idx, 1); }
