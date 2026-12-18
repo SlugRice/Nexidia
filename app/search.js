@@ -281,7 +281,14 @@
         const PAGE_SIZE = 1000;
         const CAP_LIMIT = 10000;
         const SPLIT_TARGET = 8000;
-        const MAX_CONCURRENT = 4;
+        const THREADS_KEY = "NEXIDIA_SEARCH_THREADS";
+        const THREADS_DEFAULT = 4;
+        const THREADS_MIN = 1;
+        const THREADS_MAX = 20;
+        const SAVE_TO_FILE_KEY = "NEXIDIA_SAVE_RESULTS_TO_FILE";
+        const RESULTS_FILE_RECORD_ID = "__resultsFileHandle";
+        const FILE_WRITE_CHUNK = 5000;
+        const FILE_SAVE_SUPPORTED = typeof window.showSaveFilePicker === "function";
         const RETRY_DELAYS = [5000, 15000, 30000];
         const RETRY_STATUSES = [429, 502, 503, 504];
         const BIG_SEARCH_THRESHOLD = 50000;
@@ -307,6 +314,95 @@
           "UDFVarchar115": "Orig ANI",
           "UDFVarchar136": "Provider Tax ID"
         };
+        function getThreadCount() {
+          const n = parseInt(localStorage.getItem(THREADS_KEY), 10);
+          if (!isFinite(n)) return THREADS_DEFAULT;
+          return Math.max(THREADS_MIN, Math.min(THREADS_MAX, n));
+        }
+        function setThreadCount(raw) {
+          let n = parseInt(raw, 10);
+          if (!isFinite(n)) n = THREADS_DEFAULT;
+          n = Math.max(THREADS_MIN, Math.min(THREADS_MAX, n));
+          localStorage.setItem(THREADS_KEY, String(n));
+          return n;
+        }
+        function isSaveToFileOn() {
+          return FILE_SAVE_SUPPORTED && localStorage.getItem(SAVE_TO_FILE_KEY) === "1";
+        }
+        async function loadResultsFileHandle() {
+          try {
+            const rec = await idbGet("jobs", RESULTS_FILE_RECORD_ID);
+            return rec && rec.handle ? rec.handle : null;
+          } catch (_) { return null; }
+        }
+        async function pickResultsFile() {
+          try {
+            const h = await window.showSaveFilePicker({
+              suggestedName: "nexidia_results.jsonl",
+              types: [{ description: "Search results", accept: { "text/plain": [".jsonl", ".txt"] } }]
+            });
+            await idbPut("jobs", { id: RESULTS_FILE_RECORD_ID, handle: h, updatedAt: Date.now() });
+            return h;
+          } catch (err) {
+            if (!err || err.name !== "AbortError") console.warn("[NexidiaSearch] could not choose results file:", err);
+            return null;
+          }
+        }
+        async function requestWriteAccess(handle) {
+          const opts = { mode: "readwrite" };
+          if ((await handle.queryPermission(opts)) === "granted") return true;
+          return (await handle.requestPermission(opts)) === "granted";
+        }
+        function runWithClick(title, message, okLabel, action) {
+          return new Promise((resolve) => {
+            const overlay = document.createElement("div");
+            overlay.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:1000007;display:flex;align-items:center;justify-content:center;font-family:Segoe UI,Arial,sans-serif;";
+            const box = document.createElement("div");
+            box.style.cssText = "background:#fff;width:420px;border-radius:14px;padding:22px;box-shadow:0 10px 30px rgba(0,0,0,.35);";
+            const t = document.createElement("div");
+            t.style.cssText = "font-size:15px;font-weight:700;color:#111827;margin-bottom:8px;";
+            t.textContent = title;
+            const m = document.createElement("div");
+            m.style.cssText = "font-size:13px;color:#374151;line-height:1.6;margin-bottom:16px;";
+            m.textContent = message;
+            const row = document.createElement("div");
+            row.style.cssText = "display:flex;gap:8px;";
+            const okBtn = document.createElement("button");
+            okBtn.type = "button";
+            okBtn.textContent = okLabel;
+            okBtn.style.cssText = "flex:1;padding:9px;border-radius:8px;border:0;background:linear-gradient(135deg,#1d4ed8,#3b82f6);color:#fff;font-size:13px;font-weight:600;cursor:pointer;";
+            const skipBtn = document.createElement("button");
+            skipBtn.type = "button";
+            skipBtn.textContent = "Skip saving this time";
+            skipBtn.style.cssText = "flex:1;padding:9px;border-radius:8px;border:1px solid #e5e7eb;background:#fff;color:#6b7280;font-size:13px;cursor:pointer;";
+            okBtn.onclick = async () => {
+              overlay.remove();
+              try { resolve(await action()); } catch (err) { console.warn("[NexidiaSearch] results file access failed:", err); resolve(null); }
+            };
+            skipBtn.onclick = () => { overlay.remove(); resolve(null); };
+            row.appendChild(okBtn); row.appendChild(skipBtn);
+            box.appendChild(t); box.appendChild(m); box.appendChild(row);
+            overlay.appendChild(box);
+            document.body.appendChild(overlay);
+          });
+        }
+        async function prepareResultsFile() {
+          if (!isSaveToFileOn()) return null;
+          const handle = await loadResultsFileHandle();
+          if (!handle) {
+            return await runWithClick("Choose a results file",
+              "Pick where search results should be saved. The same file is reused and overwritten by each new search.",
+              "Choose file", pickResultsFile);
+          }
+          try {
+            return (await requestWriteAccess(handle)) ? handle : null;
+          } catch (_) {
+            const ok = await runWithClick("Allow saving results",
+              "Edge needs your OK to write to " + handle.name + " for this session.",
+              "Allow", () => requestWriteAccess(handle));
+            return ok ? handle : null;
+          }
+        }
         let currentToken = (api.getShared("searchSessionToken") || 0) + 1;
         api.setShared("searchSessionToken", currentToken);
         let abortController = new AbortController();
@@ -1096,6 +1192,34 @@
         clearAllBtn.onclick = () => { clearAllFields(); };
         headerRow.appendChild(clearAllBtn);
         card.appendChild(headerRow);
+        const optionsRow = el("div", { style: "display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:8px 0 2px;font-size:12px;color:#374151;" });
+        const threadsWrap = el("label", { style: "display:inline-flex;align-items:center;gap:6px;", title: "How many search requests run at the same time. Higher is faster until the server starts pushing back." }, "Threads");
+        const threadsInput = el("input", { type: "number", min: String(THREADS_MIN), max: String(THREADS_MAX), step: "1", value: String(getThreadCount()), style: "width:56px;padding:4px 6px;border:1px solid #d1d5db;border-radius:6px;font-size:12px;" });
+        threadsInput.addEventListener("change", () => { threadsInput.value = String(setThreadCount(threadsInput.value)); });
+        threadsWrap.appendChild(threadsInput);
+        optionsRow.appendChild(threadsWrap);
+        if (FILE_SAVE_SUPPORTED) {
+          const fileToggleWrap = el("label", { style: "display:inline-flex;align-items:center;gap:6px;cursor:pointer;" });
+          const fileToggle = el("input", { type: "checkbox", checked: isSaveToFileOn() });
+          fileToggle.addEventListener("change", () => { localStorage.setItem(SAVE_TO_FILE_KEY, fileToggle.checked ? "1" : "0"); });
+          fileToggleWrap.appendChild(fileToggle);
+          fileToggleWrap.appendChild(document.createTextNode("Save results to file"));
+          const fileBtn = el("button", { type: "button", style: "padding:4px 10px;border-radius:6px;border:1px solid #6366f1;background:#fff;color:#6366f1;cursor:pointer;font-size:11px;font-weight:600;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" }, "Choose file...");
+          const refreshFileBtn = async () => {
+            const h = await loadResultsFileHandle();
+            fileBtn.textContent = h ? "\uD83D\uDCC4 " + h.name : "Choose file...";
+            fileBtn.title = h ? "Results are saved to " + h.name + ". Click to choose a different file." : "Pick where search results are saved.";
+          };
+          fileBtn.onclick = async () => {
+            const h = await pickResultsFile();
+            if (h) { fileToggle.checked = true; localStorage.setItem(SAVE_TO_FILE_KEY, "1"); }
+            refreshFileBtn();
+          };
+          refreshFileBtn();
+          optionsRow.appendChild(fileToggleWrap);
+          optionsRow.appendChild(fileBtn);
+        }
+        card.appendChild(optionsRow);
         card.appendChild(hr());
         const dateSectionWrapper = el("div", { style: "margin-bottom:0;" });
         var dateHeaderRow = el("div", { style: "display:flex;align-items:center;gap:10px;margin:10px 0;" });
@@ -1312,6 +1436,7 @@
             const toVal = toDate.input.value;
             if (!fromVal || !toVal) { alert("Please select both From and To dates."); return; }
             if (!confirmDateRange(fromVal, toVal)) return;
+            const resultsFile = await prepareResultsFile();
             resetSession();
             const myToken = api.getShared("searchSessionToken");
             const dateFilter = generateDateFilters(fromVal, toVal, timeFilters);
@@ -1442,7 +1567,12 @@
               showNoResultsModal();
               return;
             }
-            progressUI.set("Done.", 100, "Rows: " + result.finalRows.length);
+            let fileSaved = false;
+            if (resultsFile) {
+              fileSaved = await writeResultsFile(resultsFile, result, colPrefs, searchConfig);
+              if (!fileSaved) alert("Couldn't save results to " + resultsFile.name + ". The results are still available in the grid. Check console for details.");
+            }
+            progressUI.set("Done.", 100, "Rows: " + result.finalRows.length + (fileSaved ? " \u2022 Saved to " + resultsFile.name : ""));
             try { await updateJob(jobId, { status: "complete", totalRowsCollected: result.finalRows.length }); } catch (_) {}
             sendToDispatcher(result, colPrefs);
           } catch (err) {
@@ -1450,6 +1580,39 @@
             console.error(err);
             try { progressUI.remove(); } catch (_) {}
             alert("Search failed. Check console.");
+          }
+        }
+        async function writeResultsFile(handle, result, colPrefs, searchConfig) {
+          let writable = null;
+          try {
+            writable = await handle.createWritable();
+            const rows = result.finalRows;
+            const meta = {
+              type: "meta",
+              savedAt: new Date().toISOString(),
+              rowCount: rows.length,
+              fields: colPrefs.fields,
+              headers: colPrefs.headers,
+              maxPhraseCols: result.maxPhraseCols,
+              includePhraseCol: result.includePhraseCol,
+              partial: !!result.partial,
+              search: searchConfig
+            };
+            await writable.write(JSON.stringify(meta) + "\n");
+            for (let i = 0; i < rows.length; i += FILE_WRITE_CHUNK) {
+              const end = Math.min(rows.length, i + FILE_WRITE_CHUNK);
+              let chunk = "";
+              for (let j = i; j < end; j++) chunk += JSON.stringify({ row: rows[j].row, phrases: rows[j].phrases }) + "\n";
+              await writable.write(chunk);
+              progressUI.set("Saving results to " + handle.name + "...", 90 + Math.floor((end / Math.max(1, rows.length)) * 9), end.toLocaleString() + " of " + rows.length.toLocaleString() + " rows written");
+            }
+            await writable.close();
+            api.setShared("resultsFileHandle", handle);
+            return true;
+          } catch (err) {
+            console.error("[NexidiaSearch] results file write failed:", err);
+            if (writable) { try { await writable.abort(); } catch (_) {} }
+            return false;
           }
         }
         async function safeRead(res) {
@@ -1522,10 +1685,11 @@
             } catch (_) {}
           }
           const eta = createEtaTracker(100);
+          const maxConcurrent = getThreadCount();
           let activeRequests = 0;
           const requestQueue = [];
           function pumpQueue() {
-            while (activeRequests < MAX_CONCURRENT && requestQueue.length) {
+            while (activeRequests < maxConcurrent && requestQueue.length) {
               const item = requestQueue.shift();
               activeRequests++;
               Promise.resolve()
@@ -1552,7 +1716,7 @@
           function progressMeta() {
             eta.setTotal(Math.max(ctx.estimatedSegments, ctx.segmentsCompleted));
             const line = eta.remainingText(ctx.segmentsCompleted);
-            return "Segments: " + ctx.segmentsCompleted + " of ~" + Math.max(ctx.estimatedSegments, ctx.segmentsCompleted) + " \u2022 Rows: " + ctx.totalKept + " \u2022 Requests running: " + activeRequests + " \u2022 " + eta.stamp() + (line ? "\n" + line : "");
+            return "Segments: " + ctx.segmentsCompleted + " of ~" + Math.max(ctx.estimatedSegments, ctx.segmentsCompleted) + " \u2022 Rows: " + ctx.totalKept + " \u2022 Requests running: " + activeRequests + " of " + maxConcurrent + " \u2022 " + eta.stamp() + (line ? "\n" + line : "");
           }
           function refreshProgress(msg) {
             progressUI.set(msg || statusText(), progressPct(), progressMeta());
